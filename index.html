@@ -1,0 +1,248 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no">
+<title>Cible Rush</title>
+<style>
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent;user-select:none;-webkit-user-select:none}
+html,body{margin:0;height:100%;overflow:hidden;background:#12121f;color:#fff;font-family:system-ui,sans-serif;touch-action:manipulation}
+#app{display:flex;flex-direction:column;height:100dvh}
+#hud{display:flex;justify-content:space-between;align-items:center;padding:10px 14px;font-size:17px;font-weight:700;background:#1c1c33}
+#combo{color:#ffd166;min-width:44px;text-align:right}
+#zone{position:relative;flex:1;overflow:hidden;background:radial-gradient(circle at 50% 30%,#2a2a52,#12121f)}
+.t{position:absolute;border-radius:50%;display:flex;align-items:center;justify-content:center;animation:pop .2s ease-out;box-shadow:0 0 18px currentColor}
+@keyframes pop{from{transform:scale(0)}to{transform:scale(1)}}
+.fx{position:absolute;font-weight:800;font-size:22px;pointer-events:none;animation:up .8s forwards;text-shadow:0 0 6px #000}
+@keyframes up{to{transform:translateY(-60px);opacity:0}}
+.shake{animation:shake .3s}
+@keyframes shake{25%{transform:translateX(-8px)}75%{transform:translateX(8px)}}
+#menu{position:absolute;inset:0;background:#000c;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;padding:20px;z-index:5}
+#menu h1{font-size:40px;margin:0 0 8px}
+#menu p{margin:6px 0;line-height:1.4;color:#ccd}
+#start{margin-top:18px;font-size:22px;font-weight:700;padding:14px 40px;border:none;border-radius:14px;background:#ff4d6d;color:#fff}
+#lvl{position:absolute;top:40%;width:100%;text-align:center;font-size:34px;font-weight:800;color:#ffd166;opacity:0;pointer-events:none}
+#lvl.show{animation:lv 1.2s}
+@keyframes lv{0%{opacity:0;transform:scale(.5)}30%{opacity:1;transform:scale(1.1)}100%{opacity:0}}
+</style>
+</head>
+<body>
+<div id="app">
+  <div id="hud">
+    <span id="vies"></span>
+    <span>🏆 <span id="score">0</span></span>
+    <span>⏱ <span id="temps">45</span>s</span>
+    <span>Niv <span id="niv">1</span></span>
+    <span id="combo"></span>
+  </div>
+  <div id="zone">
+    <div id="lvl"></div>
+    <div id="menu">
+      <h1>🎯 Cible Rush</h1>
+      <p>🎯 Tape les cibles avant qu'elles disparaissent<br>
+      ⭐ +50 points &nbsp; ⏱️ +4 secondes &nbsp; ❤️ +1 vie<br>
+      💣 <b>À éviter !</b> Elle te coûte une vie<br>
+      Rater une cible = −1 vie. Enchaîne pour faire grimper le combo !</p>
+      <p id="resultat"></p>
+      <p>Record : <b id="best">0</b></p>
+      <button id="start">Jouer</button>
+    </div>
+  </div>
+</div>
+
+<script>
+const $ = id => document.getElementById(id);
+const zone = $("zone");
+let score, vies, temps, combo, niveau, actif = false, tSpawn, tTimer, best = 0;
+try { best = +localStorage.getItem("best") || 0; } catch (e) {}
+$("best").textContent = best;
+
+/* ---------- Sons ---------- */
+let ac;
+function son(freq, duree = 0.1, type = "sine") {
+  try {
+    ac = ac || new (window.AudioContext || window.webkitAudioContext)();
+    const o = ac.createOscillator(), g = ac.createGain();
+    o.type = type; o.frequency.value = freq;
+    g.gain.value = 0.15;
+    g.gain.exponentialRampToValueAtTime(0.001, ac.currentTime + duree);
+    o.connect(g); g.connect(ac.destination);
+    o.start(); o.stop(ac.currentTime + duree);
+  } catch (e) {}
+}
+
+/* ---------- Types de cibles ---------- */
+const TYPES = [
+  { k: "cible", e: "🎯", c: "#ff4d6d", p: 60 },
+  { k: "etoile", e: "⭐", c: "#ffd166", p: 12 },
+  { k: "temps", e: "⏱️", c: "#4dd2ff", p: 9 },
+  { k: "vie", e: "❤️", c: "#ff6b9d", p: 5 },
+  { k: "bombe", e: "💣", c: "#aaaaaa", p: 14 }
+];
+
+function choisir() {
+  const dispo = TYPES.filter(t =>
+    (t.k !== "bombe" || niveau >= 2) && (t.k !== "vie" || vies < 5));
+  let total = dispo.reduce((s, t) => s + t.p, 0);
+  let r = Math.random() * total;
+  for (const t of dispo) { if ((r -= t.p) < 0) return t; }
+  return dispo[0];
+}
+
+/* ---------- Affichage ---------- */
+function maj() {
+  $("vies").textContent = "❤️".repeat(Math.max(0, vies));
+  $("score").textContent = score;
+  $("temps").textContent = temps;
+  $("niv").textContent = niveau;
+  $("combo").textContent = combo >= 2 ? "x" + (1 + Math.floor(combo / 5)) + " 🔥" + combo : "";
+}
+
+function fx(texte, x, y, couleur) {
+  const f = document.createElement("div");
+  f.className = "fx";
+  f.textContent = texte;
+  f.style.cssText = `left:${x}px;top:${y}px;color:${couleur}`;
+  zone.appendChild(f);
+  setTimeout(() => f.remove(), 800);
+}
+
+function secouer() {
+  document.body.classList.remove("shake");
+  void document.body.offsetWidth;
+  document.body.classList.add("shake");
+  try { navigator.vibrate && navigator.vibrate(120); } catch (e) {}
+}
+
+/* ---------- Règles du jeu ---------- */
+function perdreVie() {
+  vies--;
+  secouer();
+  son(120, 0.3, "sawtooth");
+  maj();
+  if (vies <= 0) fin("💀 Plus de vies !");
+}
+
+function verifierNiveau() {
+  const n = 1 + Math.floor(score / 150);
+  if (n > niveau) {
+    niveau = n;
+    const l = $("lvl");
+    l.textContent = "Niveau " + niveau + " !";
+    l.classList.remove("show"); void l.offsetWidth; l.classList.add("show");
+    son(660, 0.15); setTimeout(() => son(880, 0.2), 150);
+  }
+}
+
+function toucher(t, d, x, y) {
+  d.remove();
+  if (t.k === "cible") {
+    combo++;
+    const gain = 10 * (1 + Math.floor(combo / 5));
+    score += gain;
+    fx("+" + gain, x, y, "#fff");
+    son(500 + Math.min(combo, 20) * 25, 0.08);
+  } else if (t.k === "etoile") {
+    score += 50; combo++;
+    fx("+50 ⭐", x, y, "#ffd166");
+    son(900, 0.2, "triangle");
+  } else if (t.k === "temps") {
+    temps += 4;
+    fx("+4s", x, y, "#4dd2ff");
+    son(700, 0.15, "triangle");
+  } else if (t.k === "vie") {
+    vies = Math.min(5, vies + 1);
+    fx("+1 ❤️", x, y, "#ff6b9d");
+    son(800, 0.2, "triangle");
+  } else if (t.k === "bombe") {
+    combo = 0;
+    fx("💥 −1 vie", x, y, "#ff4d4d");
+    verifierNiveau();
+    perdreVie();
+    return;
+  }
+  verifierNiveau();
+  maj();
+}
+
+/* ---------- Apparition des cibles ---------- */
+function spawn() {
+  if (!actif) return;
+  const t = choisir();
+  const s = Math.max(46, 84 - niveau * 4);
+  const duree = Math.max(700, 1900 - niveau * 130);
+  const d = document.createElement("div");
+  d.className = "t";
+  const x = Math.random() * (zone.clientWidth - s);
+  const y = Math.random() * (zone.clientHeight - s);
+  d.style.cssText = `width:${s}px;height:${s}px;font-size:${s * 0.5}px;` +
+    `background:${t.c}33;border:3px solid ${t.c};color:${t.c};left:${x}px;top:${y}px`;
+  d.textContent = t.e;
+  let vivant = true;
+
+  const expire = setTimeout(() => {
+    if (!vivant) return;
+    vivant = false;
+    d.remove();
+    if (t.k === "cible" && actif) {
+      combo = 0;
+      fx("Raté !", x, y, "#ff4d6d");
+      perdreVie();
+    }
+  }, duree);
+
+  d.addEventListener("pointerdown", e => {
+    e.stopPropagation();
+    if (!vivant || !actif) return;
+    vivant = false;
+    clearTimeout(expire);
+    toucher(t, d, x, y);
+  });
+
+  zone.appendChild(d);
+  tSpawn = setTimeout(spawn, Math.max(300, 950 - niveau * 80));
+}
+
+/* ---------- Début / fin ---------- */
+function jouer() {
+  document.querySelectorAll(".t").forEach(e => e.remove());
+  score = 0; vies = 3; temps = 45; combo = 0; niveau = 1;
+  actif = true;
+  $("menu").style.display = "none";
+  maj();
+  son(600, 0.15);
+  clearTimeout(tSpawn); clearInterval(tTimer);
+  spawn();
+  tTimer = setInterval(() => {
+    temps--;
+    maj();
+    if (temps <= 0) fin("⏰ Temps écoulé !");
+  }, 1000);
+}
+
+function fin(raison) {
+  if (!actif) return;
+  actif = false;
+  clearTimeout(tSpawn); clearInterval(tTimer);
+  document.querySelectorAll(".t").forEach(e => e.remove());
+  let msg = raison + "<br>Score : <b>" + score + "</b> (niveau " + niveau + ")";
+  if (score > best) {
+    best = score;
+    try { localStorage.setItem("best", best); } catch (e) {}
+    msg += "<br>🎉 Nouveau record !";
+    son(1000, 0.3, "triangle");
+  }
+  $("resultat").innerHTML = msg;
+  $("best").textContent = best;
+  $("start").textContent = "Rejouer";
+  $("menu").style.display = "flex";
+}
+
+/* Toucher dans le vide casse le combo */
+zone.addEventListener("pointerdown", () => {
+  if (actif && combo > 0) { combo = 0; maj(); }
+});
+$("start").onclick = jouer;
+</script>
+</body>
+</html>
